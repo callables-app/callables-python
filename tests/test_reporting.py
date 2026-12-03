@@ -157,3 +157,23 @@ def test_skip_marks_a_step_with_a_reason(capsys, platform):
     progress.skip("Email report", reason="no recipients")
     assert markers(capsys.readouterr().out) == [{"id": "step:Email report", "kind": "step", "text": "Email report",
                                                  "state": "skipped", "reason": "no recipients"}]
+
+
+def test_alert_is_a_marker_line_on_the_platform(capsys, platform):
+    from callables import alert
+    from callables.reporting import ALERT_MARKER
+
+    alert("Stripe balance low", detail="Balance is $42", level="warning", key="low-balance")
+    alert("Odd level", level="panic")
+    first, second = markers(capsys.readouterr().out, ALERT_MARKER)
+    assert first == {"title": "Stripe balance low", "detail": "Balance is $42", "level": "warning",
+                     "key": "low-balance"}
+    assert second == {"title": "Odd level", "level": "info"}
+
+
+def test_alert_prints_locally(capsys, monkeypatch):
+    from callables import alert
+
+    monkeypatch.delenv("CALLABLES_RUN_ID", raising=False)
+    alert("Sync failed", detail="3 accounts", level="error")
+    assert "[alert error] Sync failed\n  3 accounts" in capsys.readouterr().err

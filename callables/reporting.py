@@ -1,4 +1,5 @@
-"""Progress from inside a run: a status message and bars people watch on the run's page while it works.
+"""Progress and alerts from inside a run: a status message and bars people watch on the run's page while it works,
+and alerts that notify the people who run it.
 
 On the platform each update is one marker line on stdout, which the platform reads like the result line. Locally
 (`call local`, tests, plain `python`) it's a line of text on stderr instead, so the code runs the same way anywhere.
@@ -26,6 +27,10 @@ from typing import Any, Iterable, Iterator, TypeVar
 T = TypeVar("T")
 
 PROGRESS_MARKER = "__CALLABLES_PROGRESS__"
+ALERT_MARKER = "__CALLABLES_ALERT__"
+ALERT_LEVELS = ("info", "warning", "error")
+MAX_DETAIL = 2000
+MAX_KEY = 100
 MAX_TEXT = 200
 MAX_UNIT = 30
 # One bar sends at most this often; the platform shows the latest state, so the skipped updates aren't missed
@@ -294,3 +299,26 @@ class Progress:
 
 
 progress = Progress()
+
+
+def alert(title: str, detail: str | None = None, level: str = "info", key: str | None = None) -> None:
+    """Notify the people who run this callable: the person who started the run, or for a scheduled run the person
+    it runs as. It arrives on their phone and in the web app while the run is still going, and shows on the run's
+    page. Your code says what happened; people choose how they hear about it.
+
+        alert("Stripe balance below $100", level="warning", key="low-balance")
+
+    Args:
+        title: The headline, shown on a phone's lock screen. Up to 200 characters.
+        detail: Longer text, shown when the alert is opened. Up to 2,000 characters.
+        level: "info", "warning" or "error".
+        key: Alerts with the same key from the same callable are sent at most once an hour; repeats only add to a
+            count ("×12"). Use it for alerts a frequent schedule would otherwise send every run.
+    """
+    if level not in ALERT_LEVELS:
+        level = "info"
+    title = _clip(title) or "Alert"
+    detail = str(detail).strip()[:MAX_DETAIL] if detail else None
+    payload = {"title": title, "detail": detail, "level": level, "key": _clip(key, MAX_KEY) if key else None}
+    local = f"[alert {level}] {title}" + (f"\n  {detail}" if detail else "")
+    emit(ALERT_MARKER, payload, local)
