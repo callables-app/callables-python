@@ -120,6 +120,7 @@ class DeployedFunction:
     action: str = ""  # the name within its group; the same as name when there's no group
     next: list[Next] = field(default_factory=list)
     local_only: bool = False  # made by @command: runs from the CLI, never deployed
+    steps: list[str] = field(default_factory=list)  # the stages each run goes through, shown as a checklist
 
     @property
     def all_secrets(self) -> list[str]:
@@ -152,6 +153,7 @@ class DeployedFunction:
             "action": self.action,
             "next": [n.resolve(self) for n in self.next],
             **({"local_only": True} if self.local_only else {}),
+            **({"steps": self.steps} if self.steps else {}),
         }
 
     def call(self, inputs: dict[str, Any]) -> Any:
@@ -169,6 +171,20 @@ def _connection_list(items: list[Connection] | None, where: str) -> list[Connect
     return list(items or [])
 
 
+def _step_list(items: list[str] | None, where: str) -> list[str]:
+    steps = list(items or [])
+    if isinstance(items, str) or not all(isinstance(s, str) and s.strip() for s in steps):
+        raise TypeError(f"{where}: steps takes a list of step names, e.g. steps=[\"Download\", \"Render PDF\"]")
+    steps = [" ".join(s.split()) for s in steps]
+    repeated = sorted({s for s in steps if steps.count(s) > 1})
+    if repeated:
+        raise ValueError(f"{where}: step {repeated[0]!r} is listed twice; each step needs its own name")
+    too_long = [s for s in steps if len(s) > 200]
+    if too_long:
+        raise ValueError(f"{where}: step names must be 200 characters or fewer")
+    return steps
+
+
 # Every @deploy in an imported module lands here; `call manifest` reads it.
 registry: dict[str, DeployedFunction] = {}
 
@@ -184,6 +200,7 @@ def deploy(
     schedule: str | None = None,
     timeout: int = 300,
     next: list[Next | Callable[..., Any] | str] | None = None,  # noqa: A002 (reads best as @deploy(next=[...]))
+    steps: list[str] | None = None,
     _group: Group | None = None,
     _local_only: bool = False,
 ):
@@ -206,6 +223,8 @@ def deploy(
         next: Actions people can take next, offered with the result: deployed functions, their names, or
             `Next(...)` for a label or field mapping. On table rows (or a single record) inputs are filled from the
             row; a returned file (`-> File`) goes to the action's file input. Builds step-by-step flows.
+        steps: The stages each run goes through, in order. The callable's page lists them before it runs, and each
+            run shows them as a checklist that ticks off as `with progress.step("...")` blocks finish.
 
     Inputs: str, int, float, bool, date, datetime, Literal[...]/Enum (dropdown), list[...], X | None,
     Pydantic models and File (upload). Defaults make a field optional.
@@ -236,6 +255,7 @@ def deploy(
             action=action,
             next=[n if isinstance(n, Next) else Next(n) for n in (next or [])],
             local_only=_local_only,
+            steps=_step_list(steps, fn_name),
         )
         existing = registry.get(fn_name)
         if existing and existing.entrypoint != deployed.entrypoint:
