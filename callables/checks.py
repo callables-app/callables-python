@@ -2,8 +2,10 @@
 
 Errors match what makes the platform reject a deploy; warnings match what it would ignore or cap.
 """
+import ast
 import inspect
 import re
+import textwrap
 from pathlib import Path
 from typing import Any
 
@@ -69,6 +71,34 @@ def _check_function(fn: dict[str, Any]) -> list[dict[str, Any]]:
     return issues
 
 
+def _step_names_in(func: Any) -> list[str]:
+    """Step names written out in the function's own body: progress.step("...") and progress.skip("..."), or their
+    id= when given. A hint only: steps in helpers, or with names built at run time, aren't seen."""
+    try:
+        tree = ast.parse(textwrap.dedent(inspect.getsource(func)))
+    except (OSError, TypeError, SyntaxError):
+        return []
+    names = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr in ("step", "skip") and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "progress"):
+            continue
+        given = next((k.value for k in node.keywords if k.arg == "id"), None) or (node.args[0] if node.args else None)
+        if isinstance(given, ast.Constant) and isinstance(given.value, str):
+            names.append(" ".join(given.value.split()))
+    return list(dict.fromkeys(names))
+
+
+def _check_steps(fn: dict[str, Any]) -> list[dict[str, Any]]:
+    declared, deployed = fn.get("steps") or [], registry.get(fn["name"])
+    if not declared or deployed is None:
+        return []
+    return [_issue("warning", f"step '{name}' isn't in @deploy(steps=...), so it shows up outside the planned list",
+                   fn["name"], f"Add \"{name}\" to steps, or fix the name if it's a typo")
+            for name in _step_names_in(deployed.func) if name not in declared]
+
+
 def _check_next(fn: dict[str, Any], by_name: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     """A next action that needs a file this function doesn't hand it: people will have to pick the file themselves."""
     issues = []
@@ -128,6 +158,7 @@ def check_project(root: Path) -> dict[str, Any]:
     for fn in manifest["functions"]:
         issues.extend(_check_function(fn))
         issues.extend(_check_next(fn, by_name))
+        issues.extend(_check_steps(fn))
     issues.extend(_check_includes(Path(root)))
     if not (Path(root) / "requirements.txt").is_file() and not (Path(root) / "pyproject.toml").is_file():
         issues.append(_issue("warning", "No requirements.txt, so only the standard library is installed",
