@@ -95,3 +95,29 @@ def test_threads_sharing_a_bar_never_garble_lines(capsys, platform):
         t.join()
     sent = markers(capsys.readouterr().out)  # every line parses
     assert sent[-1]["done"] == 800
+
+
+def test_iter_counts_items_and_takes_the_total_from_len(capsys, platform):
+    seen = [x for x in progress.iter(["a", "b", "c"], "Letters", unit="letters")]
+    assert seen == ["a", "b", "c"]
+    sent = markers(capsys.readouterr().out)
+    assert sent[0]["total"] == 3 and sent[0]["done"] == 0
+    assert [s["done"] for s in sent[1:]] == [1, 2, 3, 3]
+    assert sent[-1]["state"] == "closed"
+
+
+def test_iter_without_a_length_counts_up(capsys, platform):
+    list(progress.iter((x for x in range(2)), "Generated"))
+    sent = markers(capsys.readouterr().out)
+    assert "total" not in sent[0]
+    assert sent[-1]["done"] == 2
+
+
+def test_iter_closes_its_bar_when_the_loop_breaks_early(capsys, platform):
+    for x in progress.iter(range(10), "Searching"):
+        if x == 2:
+            break
+    import gc
+    gc.collect()
+    sent = markers(capsys.readouterr().out)
+    assert sent[-1]["state"] == "closed" and sent[-1]["done"] == 2

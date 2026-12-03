@@ -21,7 +21,9 @@ import sys
 import threading
 import time
 import uuid
-from typing import Any
+from typing import Any, Iterable, Iterator, TypeVar
+
+T = TypeVar("T")
 
 PROGRESS_MARKER = "__CALLABLES_PROGRESS__"
 MAX_TEXT = 200
@@ -209,6 +211,24 @@ class Progress:
         `parent` nests it under another bar or step on the run's page.
         """
         return Bar(text, total=total, unit=unit, parent=parent)
+
+    def iter(self, iterable: Iterable[T], text: str = "", total: int | None = None, unit: str | None = None,
+             parent: Any = None) -> Iterator[T]:  # noqa: A003
+        """Loop with a bar: yields each item and counts it once the loop body is done with it. The total comes from
+        len() when the iterable has one. Each loop gets its own bar, so parallel loops don't collide.
+
+            for invoice in progress.iter(invoices, "Sending invoices", unit="invoices"):
+                send(invoice)
+        """
+        if total is None:
+            try:
+                total = len(iterable)  # type: ignore[arg-type]
+            except TypeError:
+                total = None
+        with Bar(text, total=total, unit=unit, parent=parent) as bar:
+            for item in iterable:
+                yield item
+                bar.advance()
 
 
 progress = Progress()
