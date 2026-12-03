@@ -146,3 +146,14 @@ def test_locally_steps_print_a_checklist(capsys, monkeypatch):
         pass
     err = capsys.readouterr().err
     assert "[step] Download…" in err and "[step] ✓ Download (" in err
+
+
+def test_plan_lists_the_steps_once_each(capsys, platform):
+    progress.plan(["Download", "Render", "Download", ""])
+    assert markers(capsys.readouterr().out) == [{"kind": "plan", "steps": ["Download", "Render"]}]
+
+
+def test_skip_marks_a_step_with_a_reason(capsys, platform):
+    progress.skip("Email report", reason="no recipients")
+    assert markers(capsys.readouterr().out) == [{"id": "step:Email report", "kind": "step", "text": "Email report",
+                                                 "state": "skipped", "reason": "no recipients"}]

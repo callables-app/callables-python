@@ -261,6 +261,19 @@ class Progress:
         """
         return Step(name, id=id, parent=parent)
 
+    def plan(self, steps: list[str]) -> None:
+        """The steps this run will go through, in order, shown as a checklist with every item waiting. Replaces the
+        steps declared in @deploy(steps=...), for when the stages depend on the inputs."""
+        names = list(dict.fromkeys(_clip(s) for s in steps or [] if _clip(s)))
+        emit(PROGRESS_MARKER, {"kind": "plan", "steps": names}, f"[plan] {' → '.join(names)}" if names else None)
+
+    def skip(self, name: str, reason: str | None = None, id: str | None = None) -> None:  # noqa: A002
+        """Mark a planned step skipped, with a reason people see. Steps that never ran are marked for you when the run
+        ends: skipped if it succeeded, not reached if it failed."""
+        step = Step(name, id=id)
+        payload = {**step.payload(), "state": "skipped", "reason": _clip(reason) if reason else None}
+        emit(PROGRESS_MARKER, payload, f"[step] – {step.name} skipped{': ' + _clip(reason) if reason else ''}")
+
     def iter(self, iterable: Iterable[T], text: str = "", total: int | None = None, unit: str | None = None,
              parent: Any = None) -> Iterator[T]:  # noqa: A003
         """Loop with a bar: yields each item and counts it once the loop body is done with it. The total comes from
