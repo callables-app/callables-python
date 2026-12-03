@@ -23,6 +23,8 @@ def weekly_report(region: Literal["NA", "EMEA", "APAC"] = "NA", days: int = 7) -
 - **Inputs** come from the type hints: `str`, `int`, `float`, `bool`, `date`, `Literal[...]`/`Enum` (dropdowns), `list[...]`, optional (`X | None`) and Pydantic models. Defaults become prefilled values.
 - **Results** are shown by return type: `str` as Markdown, `list[dict]` (or a DataFrame) as a table with CSV download, `dict`/Pydantic model as a key-value list, `None` as "done".
 - **Files in**: a `File` parameter becomes an upload field. Your function gets a `File` with `.path`, `.name`, `.read_text()`, `.read_bytes()` and `.open()`. Limit the picker with `Annotated[File, accept(".csv", ".xlsx")]`.
+- **Progress**: `progress("Fetching", done=3, total=10)`, `for x in progress.iter(items, "Processing")` and `with progress.step("Render PDF"):` show what a run is doing on its page. Declare the checklist with `@deploy(steps=[...])`.
+- **Alerts**: `alert("Balance below $100", level="warning", key="low-balance")` notifies the person the run runs as, on their phone and in the web app, while the run is going.
 - **Files out**: return a `File` (or a `list[File]`) and people get download buttons. To hand back files alongside another result, call `save_file(path_or_bytes, name=...)`. Files are kept for 24 hours by default.
 - **Secrets** you list are injected as environment variables at run time (`os.environ["SALES_API_TOKEN"]`); set their values in the Callables console. Locally, `call local` and `call <group> <action>` load the project's `.env` instead (variables already set in your shell win).
 - **Schedules** are cron expressions, in UTC.

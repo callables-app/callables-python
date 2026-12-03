@@ -52,6 +52,7 @@ def closed_deals(region: Literal["NA", "EMEA", "APAC"] = "NA", since: date | Non
 - `connections`: `Connection` objects for accounts each person connects themselves, such as their Gmail. See Connections below.
 - `timeout`: in seconds. The default is 300 and the maximum is 900.
 - `schedule`: a cron expression in UTC, for schedules owned by the code. Only use it when the user asks for one. Anyone can add a schedule in the web app, so you usually don't need it.
+- `steps`: the stages each run goes through, in order, e.g. `steps=["Download data", "Render PDF", "Email report"]`. See Progress below.
 
 ## Groups: organise related functions
 
@@ -239,6 +240,66 @@ def clean_contacts(sheet: Annotated[File, accept(".csv")]) -> File:
 - Locally, pass a file with `-i sheet=@path/to/file.csv`. Outputs land in `./callables-output/`.
 - Limits: 100 MB per upload, and 100 MB and 20 files of output per run. Files are deleted after 24 hours.
 - Functions with file inputs can't be scheduled.
+
+## Progress: show what a long run is doing
+
+People watch a run's page while it works. For anything that takes more than a few seconds, tell them what's happening:
+
+```python
+from callables import deploy, progress
+
+
+@deploy(title="Weekly report", steps=["Download data", "Render PDF", "Email report"])
+def weekly_report(send: bool = True) -> str:
+    with progress.step("Download data"):
+        for account in progress.iter(accounts, "Fetching accounts", unit="accounts"):
+            ...
+    with progress.step("Render PDF"):
+        ...
+    if not send:
+        progress.skip("Email report", reason="send was off")
+    else:
+        with progress.step("Email report"):
+            ...
+    return "Sent"
+```
+
+- `progress(text, done=None, total=None, unit=None)`: the run's main status line, with a bar when you pass counts. Without `total` it shows a running count ("120 so far"). With one, the bar fills and the page estimates the time left. `unit` labels the count: "120 / 400 invoices".
+- `progress.iter(items, text, total=None, unit=None)`: loop with a bar. It counts each item when the loop body is done with it and takes the total from `len()`. This is usually all you need.
+- `progress.bar(text, total=None, unit=None, parent=None)`: a separate bar, for work running at the same time (threads, async tasks). It has `.update(done=, text=, total=)`, `.advance(n=1)` (safe to call from many threads, so workers can share one bar) and `.close()`. Use it as `with progress.bar(...) as bar:` and it closes itself. For a pool of workers, prefer one shared bar that each worker advances over one bar per worker: the page shows a handful of bars at most.
+- `progress.step(name, id=None)`: a `with` block that's one item of the run's checklist: running, then done, or failed if the block raises (the exception carries on as usual). Each step is timed. Steps can run at the same time, and bars can nest under one with `parent=step`.
+- `steps=[...]` in `@deploy`: the checklist, shown on the callable's page before it runs and on each run with every item waiting. A step matches a declared one by name; pass `id="Render PDF"` when the label you show differs. Steps that aren't declared still show up where they happen. Without `steps`, the callable's page shows the steps the last successful run went through, as "Usually: …". `call check` warns about step names in your code that aren't in the list.
+- `progress.plan([...])`: replaces the declared steps for this run, when the stages depend on the inputs.
+- `progress.skip(name, reason=None)`: marks a planned step skipped, with a reason people see. Steps that never ran are marked for you when the run ends: skipped if it succeeded, not reached if it failed.
+- Locally, all of these print plain lines to stderr (`[progress] Fetching accounts (3/40 accounts)`, `[step] ✓ Render PDF (2.1s)`), so the code runs the same way anywhere. Updates are rate-limited, so calling them in a tight loop is fine.
+- Steps are for a handful of named stages. Anything that repeats per item (one per file, one per row) is a bar, not a step.
+
+## Alerts: tell people when something happens
+
+```python
+from callables import alert
+
+alert("Stripe balance below $100", detail=f"Balance is ${balance}", level="warning", key="low-balance")
+```
+
+- `alert(title, detail=None, level="info", key=None)` notifies the person the run runs as: whoever started it, or for a scheduled run the person it runs as. It arrives on their phone (the mobile app) and in the web app while the run is still going, and shows on the run's page. Your code says what happened; it never chooses who hears about it or how.
+- `level` is `"info"`, `"warning"` or `"error"`. `title` is the lock-screen text (200 characters max); `detail` is shown when it's opened (2,000 max).
+- `key` deduplicates: alerts with the same key from the same callable are sent at most once an hour, and repeats only add to a count. Use it for anything a frequent schedule would otherwise send every run.
+- A run sends at most 5 alerts; any more are grouped into one "and N more". Secrets are removed from alert text, as from logs.
+- `alert()` is for telling the people who run the automation that something happened. To message a Slack channel or a customer, use that service from your code (a connection or an API key) instead.
+
+## Progress and alerts from other languages
+
+Each call above prints one line to stdout that starts with a marker, followed by JSON. Any program can print the same lines (keep each under 10,000 characters, one per write):
+
+```
+__CALLABLES_PROGRESS__{"id": "main", "kind": "bar", "text": "Fetching", "done": 3, "total": 10, "unit": "files", "state": "running"}
+__CALLABLES_PROGRESS__{"id": "step:Render PDF", "kind": "step", "text": "Render PDF", "state": "done"}
+__CALLABLES_PROGRESS__{"kind": "plan", "steps": ["Download data", "Render PDF"]}
+__CALLABLES_ALERT__{"title": "Balance low", "detail": "...", "level": "warning", "key": "low-balance"}
+```
+
+Each progress line is the whole current state of the item with that `id`. `kind` is `bar` or `step`, and `parent` nests it under another item's `id`. A bar's `state` is `running` or `closed`; a step's is `running`, `done`, `failed` or `skipped` (with an optional `reason`).
 
 ## Runtime environment
 
