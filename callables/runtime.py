@@ -9,6 +9,7 @@ from typing import Any
 
 from pydantic import BaseModel, TypeAdapter
 
+from callables import reporting
 from callables.files import File, keep_returned, saved_files
 
 RESULT_MARKER = "__CALLABLES_RESULT__"
@@ -43,6 +44,7 @@ def resolve(entrypoint: str):
 
 
 def emit(payload: dict[str, Any]) -> None:
+    reporting.flush()  # progress updates the rate limit held back, so the final numbers arrive
     sys.stdout.flush()
     sys.stderr.flush()
     print(RESULT_MARKER + json.dumps(payload), flush=True)

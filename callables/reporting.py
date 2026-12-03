@@ -1,0 +1,214 @@
+"""Progress from inside a run: a status message and bars people watch on the run's page while it works.
+
+On the platform each update is one marker line on stdout, which the platform reads like the result line. Locally
+(`call local`, tests, plain `python`) it's a line of text on stderr instead, so the code runs the same way anywhere.
+Any language can report progress the same way: print a marker line (see the guide).
+
+    from callables import progress
+
+    progress("Fetching invoices", done=120, total=400, unit="invoices")
+
+    with progress.bar("Downloading", total=len(urls)) as bar:
+        for url in urls:
+            ...
+            bar.advance()
+
+Bad input never breaks a run: long text is cut and unusable numbers are dropped.
+"""
+import json
+import os
+import sys
+import threading
+import time
+import uuid
+from typing import Any
+
+PROGRESS_MARKER = "__CALLABLES_PROGRESS__"
+MAX_TEXT = 200
+MAX_UNIT = 30
+# One bar sends at most this often; the platform shows the latest state, so the skipped updates aren't missed
+MIN_INTERVAL = 0.25
+MAIN_ID = "main"
+
+_write_lock = threading.Lock()
+
+
+def on_platform() -> bool:
+    return bool(os.environ.get("CALLABLES_RUN_ID"))
+
+
+def _clip(text: Any, limit: int = MAX_TEXT) -> str:
+    text = " ".join(str(text if text is not None else "").split())  # one line, so it can't break the marker line
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def _count(value: Any) -> int | None:
+    """A whole, non-negative number, or None for anything else (a bad value is dropped, not raised)."""
+    if isinstance(value, bool):
+        return None
+    try:
+        number = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if number >= 0 else None
+
+
+def _parent_id(parent: Any) -> str | None:
+    if parent is None:
+        return None
+    return parent.id if hasattr(parent, "id") else _clip(parent, 100)
+
+
+def emit(marker: str, payload: dict[str, Any], local_text: str | None) -> None:
+    """One whole line in one write, under a lock: print() writes the text and the newline separately, so two threads
+    could interleave them. Locally, the readable text goes to stderr, keeping stdout for the function's own output."""
+    if on_platform():
+        line = marker + json.dumps({k: v for k, v in payload.items() if v is not None}, default=str) + "\n"
+        with _write_lock:
+            sys.stdout.flush()  # the function's own prints first, so the log keeps its order
+            sys.stdout.write(line)
+            sys.stdout.flush()
+    elif local_text:
+        with _write_lock:
+            sys.stderr.write(local_text + "\n")
+            sys.stderr.flush()
+
+
+class Bar:
+    """One progress bar. Use it from as many threads as you like: `advance()` is safe to share.
+
+    Without a total it shows activity and a running count ("120 so far"); with one it fills up and the platform
+    estimates the time left.
+    """
+
+    kind = "bar"
+
+    def __init__(self, text: str = "", total: int | None = None, unit: str | None = None, parent: Any = None,
+                 id: str | None = None, done: int | None = None):  # noqa: A002
+        self.id = id or uuid.uuid4().hex[:12]
+        self.text = _clip(text)
+        self.total = _count(total)
+        self.unit = (_clip(unit, MAX_UNIT) or None) if unit is not None else None
+        self.parent = _parent_id(parent)
+        self.done: int | None = _count(done) if _count(done) is not None else (0 if self.total is not None else None)
+        self.state = "running"
+        self._lock = threading.Lock()
+        self._sent = 0.0
+        self._dirty = False
+        with self._lock:
+            self._send(force=True)
+
+    def update(self, done: int | None = None, text: str | None = None, total: int | None = None,
+               unit: str | None = None) -> "Bar":
+        """Set the count, message, total or unit. Only what you pass changes."""
+        with self._lock:
+            force = False
+            if text is not None and _clip(text) != self.text:
+                self.text, force = _clip(text), True
+            if total is not None and _count(total) is not None:
+                force = force or _count(total) != self.total
+                self.total = _count(total)
+            if unit is not None:
+                self.unit = _clip(unit, MAX_UNIT) or None
+            if done is not None and _count(done) is not None:
+                self.done = _count(done)
+            self._send(force=force or self._finished())
+        return self
+
+    def advance(self, n: int = 1) -> "Bar":
+        """Add n to the count."""
+        with self._lock:
+            step = _count(n)
+            if step is not None:
+                self.done = (self.done or 0) + step
+            self._send(force=self._finished())
+        return self
+
+    def close(self) -> None:
+        """Done with this bar: it leaves the live view and stays in the run's history."""
+        with self._lock:
+            if self.state != "running":
+                return
+            self.state = "closed"
+            self._send(force=True)
+
+    def __enter__(self) -> "Bar":
+        return self
+
+    def __exit__(self, *exc: Any) -> bool:
+        self.close()
+        return False
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}({self.text!r}, done={self.done}, total={self.total})"
+
+    def flush(self) -> None:
+        """Send an update that was held back by the rate limit."""
+        with self._lock:
+            if self._dirty:
+                self._send(force=True)
+
+    def _finished(self) -> bool:
+        return self.total is not None and self.done is not None and self.done >= self.total
+
+    def payload(self) -> dict[str, Any]:
+        return {"id": self.id, "kind": self.kind, "text": self.text, "done": self.done, "total": self.total,
+                "unit": self.unit, "parent": self.parent, "state": self.state}
+
+    def local_text(self) -> str:
+        count = ""
+        if self.done is not None:
+            count = f"{self.done}/{self.total}" if self.total is not None else f"{self.done}"
+            count = f" ({count}{' ' + self.unit if self.unit else ''})"
+        return f"[progress] {self.text or 'Working'}{count}{' · closed' if self.state == 'closed' else ''}"
+
+    def _send(self, force: bool = False) -> None:
+        """Call with self._lock held."""
+        now = time.monotonic()
+        if not force and now - self._sent < MIN_INTERVAL:
+            self._dirty = True
+            _pending.add(self)
+            return
+        self._sent, self._dirty = now, False
+        _pending.discard(self)
+        emit(PROGRESS_MARKER, self.payload(), self.local_text())
+
+
+# Bars with an update the rate limit held back; sent before the result so the final numbers always arrive
+_pending: set[Bar] = set()
+_main: Bar | None = None
+_main_lock = threading.Lock()
+
+
+def flush() -> None:
+    """Send every held-back update. The runtime calls this before it reports the result."""
+    for bar in list(_pending):
+        bar.flush()
+
+
+class Progress:
+    """`progress(...)` updates the run's main status; `progress.bar(...)` makes more bars, one per task."""
+
+    def __call__(self, text: str | None = None, done: int | None = None, total: int | None = None,
+                 unit: str | None = None) -> Bar:
+        """Update the run's main status line: a message, and a bar when you pass counts.
+
+            progress("Fetching invoices")
+            progress("Fetching invoices", done=120, total=400, unit="invoices")
+        """
+        global _main
+        with _main_lock:
+            if _main is None or _main.state != "running":
+                _main = Bar(text or "", total=total, unit=unit, id=MAIN_ID, done=done)
+                return _main
+        return _main.update(done=done, text=text, total=total, unit=unit)
+
+    def bar(self, text: str = "", total: int | None = None, unit: str | None = None, parent: Any = None) -> Bar:
+        """A separate bar, for work running alongside other work (threads, async tasks, worker processes).
+
+        `parent` nests it under another bar or step on the run's page.
+        """
+        return Bar(text, total=total, unit=unit, parent=parent)
+
+
+progress = Progress()
