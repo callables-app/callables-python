@@ -176,6 +176,46 @@ class Bar:
         emit(PROGRESS_MARKER, self.payload(), self.local_text())
 
 
+class Step:
+    """A named stage of the run, shown as a checklist item: running while the `with` block runs, then done, or failed
+    if the block raises (the exception carries on as usual). The platform times each step."""
+
+    kind = "step"
+
+    def __init__(self, name: str, id: str | None = None, parent: Any = None):  # noqa: A002
+        self.name = _clip(name) or "Step"
+        # Matched against the declared steps by name; pass id when the label shown differs from the declared name
+        self.id = "step:" + (_clip(id, 100) if id else self.name)
+        self.parent = _parent_id(parent)
+        self.state = "waiting"
+        self._started: float | None = None
+
+    def __enter__(self) -> "Step":
+        self.state, self._started = "running", time.monotonic()
+        self._send()
+        return self
+
+    def __exit__(self, exc_type: Any, *exc: Any) -> bool:
+        self.state = "failed" if exc_type is not None else "done"
+        self._send()
+        return False
+
+    def __repr__(self) -> str:
+        return f"Step({self.name!r}, state={self.state!r})"
+
+    def payload(self) -> dict[str, Any]:
+        return {"id": self.id, "kind": self.kind, "text": self.name, "parent": self.parent, "state": self.state}
+
+    def local_text(self) -> str:
+        if self.state == "running":
+            return f"[step] {self.name}…"
+        took = f" ({time.monotonic() - self._started:.1f}s)" if self._started is not None else ""
+        return f"[step] {'✓' if self.state == 'done' else '✗'} {self.name}{' failed' if self.state == 'failed' else ''}{took}"
+
+    def _send(self) -> None:
+        emit(PROGRESS_MARKER, self.payload(), self.local_text())
+
+
 # Bars with an update the rate limit held back; sent before the result so the final numbers always arrive
 _pending: set[Bar] = set()
 _main: Bar | None = None
@@ -189,7 +229,8 @@ def flush() -> None:
 
 
 class Progress:
-    """`progress(...)` updates the run's main status; `progress.bar(...)` makes more bars, one per task."""
+    """`progress(...)` updates the run's main status; `progress.bar(...)` makes more bars, one per task;
+    `progress.step(...)` marks named stages."""
 
     def __call__(self, text: str | None = None, done: int | None = None, total: int | None = None,
                  unit: str | None = None) -> Bar:
@@ -211,6 +252,14 @@ class Progress:
         `parent` nests it under another bar or step on the run's page.
         """
         return Bar(text, total=total, unit=unit, parent=parent)
+
+    def step(self, name: str, id: str | None = None, parent: Any = None) -> Step:  # noqa: A002
+        """A named stage, as a checklist item on the run's page. Several can run at once.
+
+            with progress.step("Render PDF"):
+                ...
+        """
+        return Step(name, id=id, parent=parent)
 
     def iter(self, iterable: Iterable[T], text: str = "", total: int | None = None, unit: str | None = None,
              parent: Any = None) -> Iterator[T]:  # noqa: A003

@@ -121,3 +121,28 @@ def test_iter_closes_its_bar_when_the_loop_breaks_early(capsys, platform):
     gc.collect()
     sent = markers(capsys.readouterr().out)
     assert sent[-1]["state"] == "closed" and sent[-1]["done"] == 2
+
+
+def test_a_step_runs_then_is_done(capsys, platform):
+    with progress.step("Render PDF") as step:
+        progress.bar("Pages", total=2, parent=step).close()
+    sent = markers(capsys.readouterr().out)
+    assert sent[0] == {"id": "step:Render PDF", "kind": "step", "text": "Render PDF", "state": "running"}
+    assert sent[1]["parent"] == "step:Render PDF"
+    assert sent[-1]["state"] == "done"
+
+
+def test_a_step_that_raises_is_failed_and_the_error_carries_on(capsys, platform):
+    with pytest.raises(RuntimeError):
+        with progress.step("Upload", id="Upload files"):
+            raise RuntimeError("no network")
+    sent = markers(capsys.readouterr().out)
+    assert sent[-1] == {"id": "step:Upload files", "kind": "step", "text": "Upload", "state": "failed"}
+
+
+def test_locally_steps_print_a_checklist(capsys, monkeypatch):
+    monkeypatch.delenv("CALLABLES_RUN_ID", raising=False)
+    with progress.step("Download"):
+        pass
+    err = capsys.readouterr().err
+    assert "[step] Download…" in err and "[step] ✓ Download (" in err
